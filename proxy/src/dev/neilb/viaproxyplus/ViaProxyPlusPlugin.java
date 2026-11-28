@@ -83,7 +83,10 @@ public class ViaProxyPlusPlugin extends ViaProxyPlugin {
 
     @EventHandler
     public void onConsoleCommand(final ConsoleCommandEvent event) {
-        if (event.getCommand().equalsIgnoreCase("resync")) {
+        if (event.getCommand().equalsIgnoreCase("inv")) {
+            event.setCancelled(true);
+            this.dumpInventories();
+        } else if (event.getCommand().equalsIgnoreCase("resync")) {
             event.setCancelled(true);
             final int count = this.resyncAllInventories();
             LOGGER.log(Level.INFO, "Forced inventory resync for " + count + " player(s).");
@@ -102,6 +105,26 @@ public class ViaProxyPlusPlugin extends ViaProxyPlugin {
                 this.realmAutoRefresh.setRealmNameFilter(name);
                 LOGGER.log(Level.INFO, "Realm filter set to '" + name + "'. Connections to NetherNet targets now auto-resolve this realm.");
             }
+        }
+    }
+
+    /** "inv" console command: prints each player's tracked inventory (slot: id x count #stackNetId). */
+    private void dumpInventories() {
+        if (Via.getManager() == null) return;
+        for (final UserConnection user : Via.getManager().getConnectionManager().getConnections()) {
+            final InventoryTracker tracker = user.get(InventoryTracker.class);
+            if (tracker == null) continue;
+            final StringBuilder sb = new StringBuilder("[VP+] inventory:");
+            final net.raphimc.viabedrock.api.model.container.Container inv = tracker.getInventoryContainer();
+            for (int slot = 0; slot < inv.size(); slot++) {
+                final net.raphimc.viabedrock.protocol.model.BedrockItem item = inv.getItem(slot);
+                if (item.isEmpty()) continue;
+                sb.append(' ').append(slot).append(':').append(item.identifier()).append('x').append(item.amount())
+                        .append('#').append(item.netId());
+            }
+            final net.raphimc.viabedrock.protocol.model.BedrockItem cursor = tracker.getHudContainer().getItem(0);
+            sb.append(" | cursor ").append(cursor.isEmpty() ? "empty" : cursor.identifier() + "x" + cursor.amount() + "#" + cursor.netId());
+            LOGGER.log(Level.INFO, sb.toString());
         }
     }
 
