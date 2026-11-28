@@ -27,6 +27,13 @@ Java 17+ is required (the Minecraft launcher's bundled Java works).
 
 ## Good to know
 
+- **Realm invites:** paste an invite code, or accept invites sent to your
+  gamertag straight from the Bedrock Realms screen ("Accept invite: ...").
+- **Bedrock updates:** Realms update themselves. RealmBridge reads which
+  Bedrock version its bridge speaks and, when a realm moves past it, pulls the
+  newer bridge from the latest release before connecting.
+- **Sign-in expiry:** Microsoft drops sign-ins that go unused for ~90 days.
+  RealmBridge notices and shows a fresh sign-in code instead of failing.
 - **First join after the realm slept** can time out once while the realm
   server boots — just click again.
 - The bridge keeps running while you play; `/realmbridge stop` shuts it down.

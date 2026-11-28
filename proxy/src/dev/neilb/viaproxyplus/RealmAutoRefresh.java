@@ -127,8 +127,14 @@ public final class RealmAutoRefresh {
                 LOGGER.log(Level.WARNING, "[VP+] Realm uses unexpected protocol " + join.getNetworkProtocol() + "; not refreshing.");
             }
         } catch (Throwable e) {
-            LOGGER.log(Level.WARNING, "[VP+] Realm auto-refresh failed: " + rootMessage(e));
-            event.setCancelMessage("§eRealm is waking up or unreachable §7(" + rootMessage(e) + ")§e — try again in ~20s.");
+            final String reason = rootMessage(e);
+            LOGGER.log(Level.WARNING, "[VP+] Realm auto-refresh failed: " + reason);
+            final String lower = reason.toLowerCase();
+            if (lower.contains("invalid_grant") || lower.contains("expired") || lower.contains("sign in again")) {
+                event.setCancelMessage("§cYour Microsoft sign-in expired.§r\n§7Open Multiplayer → Bedrock Realms to sign in again.");
+            } else {
+                event.setCancelMessage("§eRealm is waking up or unreachable §7(" + reason + ")§e — try again in ~20s.");
+            }
             event.setCancelled(true);
         }
     }

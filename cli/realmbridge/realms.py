@@ -15,7 +15,7 @@ REALMS_HOST = "https://pocket.realms.minecraft.net"
 # requests whose version it considers too old (errorCode 6020
 # "Unknown client version"), so bump this to the current Bedrock version if
 # calls start failing after a game update.
-CLIENT_VERSION = "1.26.30"
+CLIENT_VERSION = "1.26.60"
 
 
 class RealmsError(RuntimeError):

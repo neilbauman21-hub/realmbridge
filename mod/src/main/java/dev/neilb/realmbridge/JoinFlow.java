@@ -44,6 +44,15 @@ public final class JoinFlow {
         final RealmsServer target = realm;
         core.async(() -> {
             core.runner().ensureInstalled(status);
+            final String realmVersion = target.getActiveVersionOr(null);
+            if (BridgeVersion.needsNewerBridge(realmVersion, BridgeVersion.current())) {
+                status.accept("Realm runs Bedrock " + realmVersion + ", updating the bridge...");
+                final String now = core.runner().updateBridge(status);
+                if (BridgeVersion.needsNewerBridge(realmVersion, now)) {
+                    throw new IllegalStateException("this realm runs Bedrock " + realmVersion
+                            + " but the newest bridge only speaks " + now + " - a RealmBridge update is needed");
+                }
+            }
             status.accept("Waking '" + target.getName() + "'"
                     + (attempt > 1 ? " (attempt " + attempt + ")" : "") + "...");
             final RealmsJoinInformation join = awaitStableJoin(core, target, status);

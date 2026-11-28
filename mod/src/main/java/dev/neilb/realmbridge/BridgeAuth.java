@@ -21,8 +21,6 @@ import java.util.function.Consumer;
  */
 public final class BridgeAuth {
 
-    /** Bedrock game version reported to the Realms API. */
-    public static final String BEDROCK_VERSION = "1.26.60";
 
     private static final Gson GSON = new Gson();
     private final HttpClient httpClient = MinecraftAuth.createHttpClient("RealmBridge");
@@ -60,7 +58,13 @@ public final class BridgeAuth {
             this.logout();
             manager = this.authManager(deviceCodeCallback);
         }
-        return new BedrockRealmsService(this.httpClient, BEDROCK_VERSION, manager.getRealmsXstsToken());
+        return new BedrockRealmsService(this.httpClient, BridgeVersion.current(), manager.getRealmsXstsToken());
+    }
+
+    /** Up-to-date Realms token, for the endpoints MinecraftAuth doesn't wrap (invites). */
+    public net.raphimc.minecraftauth.xbl.model.XblXstsToken realmsToken(final Consumer<MsaDeviceCode> deviceCodeCallback) throws Exception {
+        this.realmsService(deviceCodeCallback); // same refresh / re-sign-in path
+        return this.authManager.getRealmsXstsToken().getUpToDate();
     }
 
     /** Serialized auth-manager state (same shape ViaProxy stores), or null if not signed in. */

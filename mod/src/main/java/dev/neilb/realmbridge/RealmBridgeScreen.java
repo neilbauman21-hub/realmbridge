@@ -28,6 +28,7 @@ public final class RealmBridgeScreen extends Screen {
     private final RealmBridgeCore core;
 
     private volatile List<RealmsServer> realms;
+    private volatile List<RealmBridgeCore.PendingInvite> invites = List.of();
     private volatile String deviceCodeUrl;
     private StringWidget statusWidget;
     private EditBox codeBox;
@@ -69,6 +70,13 @@ public final class RealmBridgeScreen extends Screen {
                 this.loadRealms();
             }
         } else {
+            for (final RealmBridgeCore.PendingInvite invite : this.invites) {
+                final Button accept = Button.builder(Component.literal("Accept invite: " + invite.worldName()),
+                        b -> this.acceptPending(invite)).bounds(centerX - 100, y, 200, 20).build();
+                accept.active = !this.busy;
+                this.addRenderableWidget(accept);
+                y += 24;
+            }
             for (final RealmsServer realm : this.realms) {
                 final boolean usable = realm.isCompatible() && !realm.isExpired();
                 final Button button = Button.builder(
@@ -96,6 +104,7 @@ public final class RealmBridgeScreen extends Screen {
         if (!this.core.auth().isLoggedIn()) return "Sign in once to see your Bedrock Realms.";
         if (this.busy) return "Working...";
         if (this.realms == null) return "Loading realms...";
+        if (!this.invites.isEmpty()) return this.invites.size() + " realm invite(s) waiting - accept above.";
         if (this.realms.isEmpty()) return "No realms yet - add an invite code below.";
         return "Pick a realm to join.";
     }
@@ -139,12 +148,33 @@ public final class RealmBridgeScreen extends Screen {
         this.core.async(() -> {
             final BedrockRealmsService service = this.core.realms();
             this.realms = service.getWorlds();
+            try {
+                this.invites = this.core.pendingInvites();
+            } catch (Exception e) {
+                RealmBridgeCore.LOGGER.warn("Could not load pending invites", e);
+                this.invites = List.of();
+            }
             this.deviceCodeUrl = null;
             this.busy = false;
             this.refresh();
         }, e -> {
             this.busy = false;
             this.status("Could not load realms: " + e.getMessage());
+        });
+    }
+
+    private void acceptPending(final RealmBridgeCore.PendingInvite invite) {
+        this.busy = true;
+        this.status("Accepting '" + invite.worldName() + "'...");
+        this.core.async(() -> {
+            this.core.acceptPendingInvite(invite);
+            this.realms = null; // reload the list with the new realm in it
+            this.busy = false;
+            this.status("Joined '" + invite.worldName() + "'!");
+            this.refresh();
+        }, e -> {
+            this.busy = false;
+            this.status("Accepting failed: " + e.getMessage());
         });
     }
 

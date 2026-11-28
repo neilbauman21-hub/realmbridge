@@ -61,6 +61,7 @@ public final class ViaProxyRunner {
             status.accept("Downloading bridge plugin...");
             this.download(RELEASE_BASE + "ViaProxyPlus.jar", plugin);
         }
+        BridgeVersion.refresh(jar);
         final Path vbConfig = this.installDir.resolve("viabedrock.yml");
         if (!Files.exists(vbConfig)) {
             Files.writeString(vbConfig, "enable-experimental-features: true\n", StandardCharsets.UTF_8);
@@ -136,7 +137,7 @@ public final class ViaProxyRunner {
                 javaBin, "-jar", this.installDir.resolve("ViaProxy.jar").toString(), "cli",
                 "--bind-address", BIND,
                 "--backend-address", (jsonRpc ? "nethernet-xbox-json-rpc://" : "nethernet-xbox://") + netherNetAddress,
-                "--backend-version", "Bedrock " + BridgeAuth.BEDROCK_VERSION,
+                "--backend-version", "Bedrock " + BridgeVersion.current(),
                 "--auth-method", "ACCOUNT",
                 "--minecraft-account-index", String.valueOf(accountIndex));
         builder.directory(this.installDir.toFile());
@@ -203,6 +204,31 @@ public final class ViaProxyRunner {
             this.process = null;
             this.currentTarget = null;
         }
+    }
+
+    /**
+     * Fetches the newest bridge from the latest RealmBridge release and swaps it
+     * in only if it speaks a newer Bedrock version (never downgrades). The old jar
+     * is kept as ViaProxy.jar.prev. Returns the version now installed.
+     */
+    public synchronized String updateBridge(final Consumer<String> status) throws Exception {
+        final Path jar = this.installDir.resolve("ViaProxy.jar");
+        final Path candidate = this.installDir.resolve("ViaProxy.jar.update");
+        status.accept("Downloading a newer bridge...");
+        this.download(RELEASE_BASE + "ViaProxy-patched.jar", candidate);
+        final String offered = BridgeVersion.read(candidate);
+        if (offered == null || !BridgeVersion.needsNewerBridge(offered, BridgeVersion.current())) {
+            Files.deleteIfExists(candidate);
+            return BridgeVersion.current(); // the release isn't newer than what we have
+        }
+        this.stop();
+        if (Files.exists(jar)) {
+            Files.move(jar, this.installDir.resolve("ViaProxy.jar.prev"), StandardCopyOption.REPLACE_EXISTING);
+        }
+        Files.move(candidate, jar, StandardCopyOption.REPLACE_EXISTING);
+        final Path plugin = this.installDir.resolve("plugins").resolve("ViaProxyPlus.jar");
+        this.download(RELEASE_BASE + "ViaProxyPlus.jar", plugin);
+        return BridgeVersion.refresh(jar);
     }
 
     private void download(final String url, final Path target) throws Exception {
