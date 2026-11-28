@@ -40,7 +40,7 @@ public final class RealmBridgeScreen extends Screen {
         this.core = core;
         // expired sign-ins re-prompt from anywhere (realm list, join): show the code here
         core.setDeviceCodeHandler(deviceCode -> {
-            this.deviceCodeUrl = deviceCode.getVerificationUri();
+            this.deviceCodeUrl = deviceCode.getDirectVerificationUri() != null ? deviceCode.getDirectVerificationUri() : deviceCode.getVerificationUri(); // code pre-filled
             this.status("Sign-in expired - enter code " + deviceCode.getUserCode() + " in your browser.");
             this.refresh();
         });
@@ -58,7 +58,7 @@ public final class RealmBridgeScreen extends Screen {
         y += 20;
 
         if (this.deviceCodeUrl != null) {
-            this.addRenderableWidget(Button.builder(Component.literal("Open sign-in page"),
+            this.addRenderableWidget(Button.builder(Component.literal("Sign in (code pre-filled)"),
                     b -> Util.getPlatform().openUri(URI.create(this.deviceCodeUrl))).bounds(centerX - 100, y, 200, 20).build());
             y += 24;
         } else if (!this.core.auth().isLoggedIn()) {
@@ -129,7 +129,7 @@ public final class RealmBridgeScreen extends Screen {
         this.busy = true;
         this.core.async(() -> {
             this.core.auth().authManager(deviceCode -> {
-                this.deviceCodeUrl = deviceCode.getVerificationUri();
+                this.deviceCodeUrl = deviceCode.getDirectVerificationUri() != null ? deviceCode.getDirectVerificationUri() : deviceCode.getVerificationUri(); // code pre-filled
                 this.status("Enter code " + deviceCode.getUserCode() + " in your browser.");
                 this.refresh();
             });
