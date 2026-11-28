@@ -5,6 +5,7 @@ import net.minecraft.client.gui.screens.ConnectScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
+import net.raphimc.minecraftauth.extra.realms.model.RealmsJoinInformation;
 import net.raphimc.minecraftauth.extra.realms.model.RealmsServer;
 
 import java.util.function.Consumer;
@@ -43,13 +44,15 @@ public final class JoinFlow {
         final RealmsServer target = realm;
         core.async(() -> {
             core.runner().ensureInstalled(status);
-            final int accountIndex = core.runner().ensureAccount(core.auth().serialized());
             status.accept("Waking '" + target.getName() + "'"
                     + (attempt > 1 ? " (attempt " + attempt + ")" : "") + "...");
-            final String address = awaitStableAddress(core, target, status);
+            final RealmsJoinInformation join = awaitStableJoin(core, target, status);
+            // after the Realms calls, so the bridge gets the just-refreshed tokens
+            final int accountIndex = core.runner().ensureAccount(core.auth().serialized());
             core.runner().setRealmFilter(target.getName());
             status.accept("Starting bridge...");
-            core.runner().start(address, accountIndex);
+            core.runner().start(join.getAddress(),
+                    RealmsJoinInformation.PROTOCOL_NETHERNET_JSONRPC.equals(join.getNetworkProtocol()), accountIndex);
             attemptedAt = System.currentTimeMillis();
 
             final Minecraft minecraft = Minecraft.getInstance();
@@ -62,19 +65,19 @@ public final class JoinFlow {
     }
 
     /** Polls the Realms API until the session address stops changing. */
-    private static String awaitStableAddress(final RealmBridgeCore core, final RealmsServer target,
-                                             final Consumer<String> status) throws Exception {
-        String address = core.realms().joinWorld(target).getAddress();
+    private static RealmsJoinInformation awaitStableJoin(final RealmBridgeCore core, final RealmsServer target,
+                                                        final Consumer<String> status) throws Exception {
+        RealmsJoinInformation join = core.realms().joinWorld(target);
         for (int poll = 0; poll < 6; poll++) {
             Thread.sleep(2500);
-            final String next = core.realms().joinWorld(target).getAddress();
-            if (next.equals(address)) {
-                return address; // the realm session has settled
+            final RealmsJoinInformation next = core.realms().joinWorld(target);
+            if (next.getAddress().equals(join.getAddress())) {
+                return next; // the realm session has settled
             }
-            address = next;
+            join = next;
             status.accept("Waiting for the realm to finish starting...");
         }
-        return address;
+        return join;
     }
 
     /** Called when a disconnect screen appears; retries a failed realm connection. */

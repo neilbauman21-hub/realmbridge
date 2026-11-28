@@ -2,3 +2,6 @@ dist/
 
 .DS_Store
 **/.DS_Store
+dist-archive/
+proxy/tools-out/
+proxy/jars/dl2060/

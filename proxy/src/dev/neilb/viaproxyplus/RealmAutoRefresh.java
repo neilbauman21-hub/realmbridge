@@ -1,6 +1,6 @@
 package dev.neilb.viaproxyplus;
 
-import dev.kastle.netty.channel.nethernet.config.NetherNetAddress;
+import net.raphimc.viaproxy.util.address.NetherNetAddress;
 import net.lenni0451.lambdaevents.EventHandler;
 import net.raphimc.minecraftauth.MinecraftAuth;
 import net.raphimc.minecraftauth.extra.realms.model.RealmsJoinInformation;
@@ -12,7 +12,8 @@ import net.raphimc.viaproxy.ViaProxy;
 import net.raphimc.viaproxy.plugins.events.PreConnectEvent;
 import net.raphimc.viaproxy.saves.impl.accounts.Account;
 import net.raphimc.viaproxy.saves.impl.accounts.BedrockAccount;
-import net.raphimc.viaproxy.util.NetherNetJsonRpcAddress;
+import net.raphimc.viaproxy.util.address.NetherNetXboxAddress;
+import net.raphimc.viaproxy.util.address.NetherNetXboxJsonRpcAddress;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -38,6 +39,7 @@ public final class RealmAutoRefresh {
     private final File configFile;
     private volatile String realmNameFilter = "";
     private volatile String cachedAddress;
+    private volatile boolean cachedJsonRpc = true;
     private volatile long cachedAt;
 
     public RealmAutoRefresh(final File dataFolder) {
@@ -88,7 +90,7 @@ public final class RealmAutoRefresh {
         final long now = System.currentTimeMillis();
         final String cached = this.cachedAddress;
         if (cached != null && now - this.cachedAt < CACHE_MILLIS) {
-            event.setServerAddress(new NetherNetJsonRpcAddress(cached));
+            event.setServerAddress(cachedJsonRpc ? new NetherNetXboxJsonRpcAddress(cached) : new NetherNetXboxAddress(cached));
             return;
         }
 
@@ -115,9 +117,11 @@ public final class RealmAutoRefresh {
             final RealmsJoinInformation join = service.joinWorldAsync(realm).join();
             if (RealmsJoinInformation.PROTOCOL_NETHERNET_JSONRPC.equals(join.getNetworkProtocol())
                     || RealmsJoinInformation.PROTOCOL_NETHERNET.equals(join.getNetworkProtocol())) {
+                final boolean jsonRpc = RealmsJoinInformation.PROTOCOL_NETHERNET_JSONRPC.equals(join.getNetworkProtocol());
                 this.cachedAddress = join.getAddress();
+                this.cachedJsonRpc = jsonRpc;
                 this.cachedAt = now;
-                event.setServerAddress(new NetherNetJsonRpcAddress(join.getAddress()));
+                event.setServerAddress(jsonRpc ? new NetherNetXboxJsonRpcAddress(join.getAddress()) : new NetherNetXboxAddress(join.getAddress()));
                 LOGGER.log(Level.INFO, "[VP+] Realm '" + realm.getName() + "' resolved fresh: " + join.getAddress());
             } else {
                 LOGGER.log(Level.WARNING, "[VP+] Realm uses unexpected protocol " + join.getNetworkProtocol() + "; not refreshing.");

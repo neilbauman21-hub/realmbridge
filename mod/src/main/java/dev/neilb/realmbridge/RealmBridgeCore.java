@@ -33,9 +33,17 @@ public final class RealmBridgeCore {
         return this.runner;
     }
 
-    /** Realms service; runs the device-code flow if not signed in (call off-thread). */
+    /** Receives device codes when a (re-)sign-in is needed; the open screen swaps in its own. */
+    private volatile java.util.function.Consumer<net.raphimc.minecraftauth.msa.model.MsaDeviceCode> deviceCodeHandler =
+            code -> LOGGER.info("Sign in at {} with code {}", code.getVerificationUri(), code.getUserCode());
+
+    public void setDeviceCodeHandler(final java.util.function.Consumer<net.raphimc.minecraftauth.msa.model.MsaDeviceCode> handler) {
+        this.deviceCodeHandler = handler;
+    }
+
+    /** Realms service; runs the device-code flow if not signed in or expired (call off-thread). */
     public BedrockRealmsService realms() throws Exception {
-        return this.auth.realmsService(code -> LOGGER.info("Device code: {} at {}", code.getUserCode(), code.getVerificationUri()));
+        return this.auth.realmsService(code -> this.deviceCodeHandler.accept(code));
     }
 
     public void async(final ThrowingRunnable task, final Consumer<Throwable> onError) {

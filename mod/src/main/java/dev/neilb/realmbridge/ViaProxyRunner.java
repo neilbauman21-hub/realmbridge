@@ -68,35 +68,47 @@ public final class ViaProxyRunner {
     }
 
     /**
-     * Injects the mod's sign-in into ViaProxy's account store if it has no
-     * Bedrock account yet. Returns the 0-based index of the Bedrock account
+     * Writes the mod's current sign-in into ViaProxy's account store, replacing
+     * any older Bedrock account, so the bridge always authenticates with the
+     * freshest tokens. Returns the 0-based account index
      * (ViaProxy's --minecraft-account-index is 0-indexed).
      */
     public int ensureAccount(final JsonObject serializedAuth) throws IOException {
+        if (serializedAuth == null) {
+            throw new IllegalStateException("Not signed in");
+        }
         final Path savesFile = this.installDir.resolve("saves.json");
         final JsonObject root = Files.exists(savesFile)
                 ? GSON.fromJson(Files.readString(savesFile, StandardCharsets.UTF_8), JsonObject.class)
                 : new JsonObject();
         final JsonArray accounts = root.has("accountsV4") ? root.getAsJsonArray("accountsV4") : new JsonArray();
+        final JsonObject entry = serializedAuth.deepCopy();
+        entry.addProperty("accountType", BEDROCK_ACCOUNT_TYPE);
+
+        int index = -1;
         for (int i = 0; i < accounts.size(); i++) {
             final JsonObject account = accounts.get(i).getAsJsonObject();
             if (BEDROCK_ACCOUNT_TYPE.equals(account.has("accountType") ? account.get("accountType").getAsString() : "")) {
-                return i;
+                index = i;
+                break;
             }
         }
-        if (serializedAuth == null) {
-            throw new IllegalStateException("Not signed in");
+        if (index >= 0) {
+            accounts.set(index, entry);
+        } else {
+            accounts.add(entry);
+            index = accounts.size() - 1;
         }
-        final JsonObject entry = serializedAuth.deepCopy();
-        entry.addProperty("accountType", BEDROCK_ACCOUNT_TYPE);
-        accounts.add(entry);
         root.add("accountsV4", accounts);
+        if (Files.exists(savesFile)) {
+            Files.copy(savesFile, savesFile.resolveSibling("saves.json.bak"), StandardCopyOption.REPLACE_EXISTING);
+        }
         Files.writeString(savesFile, GSON.toJson(root), StandardCharsets.UTF_8);
-        return accounts.size() - 1;
+        return index;
     }
 
     /** Launches ViaProxy cli (blocking until the port is up; call off-thread). */
-    public synchronized void start(final String netherNetAddress, final int accountIndex) throws Exception {
+    public synchronized void start(final String netherNetAddress, final boolean jsonRpc, final int accountIndex) throws Exception {
         if (this.isRunning() && netherNetAddress.equals(this.currentTarget)) {
             // Already bridging this exact realm session: reuse it. Respawning would
             // abandon the established signaling session, and the realm host starts
@@ -123,8 +135,8 @@ public final class ViaProxyRunner {
         final ProcessBuilder builder = new ProcessBuilder(
                 javaBin, "-jar", this.installDir.resolve("ViaProxy.jar").toString(), "cli",
                 "--bind-address", BIND,
-                "--target-address", "nethernet-rpc://" + netherNetAddress,
-                "--target-version", "Bedrock " + BridgeAuth.BEDROCK_VERSION,
+                "--backend-address", (jsonRpc ? "nethernet-xbox-json-rpc://" : "nethernet-xbox://") + netherNetAddress,
+                "--backend-version", "Bedrock " + BridgeAuth.BEDROCK_VERSION,
                 "--auth-method", "ACCOUNT",
                 "--minecraft-account-index", String.valueOf(accountIndex));
         builder.directory(this.installDir.toFile());

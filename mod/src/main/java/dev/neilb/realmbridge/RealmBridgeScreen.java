@@ -37,6 +37,12 @@ public final class RealmBridgeScreen extends Screen {
         super(Component.literal("Bedrock Realms"));
         this.parent = parent;
         this.core = core;
+        // expired sign-ins re-prompt from anywhere (realm list, join): show the code here
+        core.setDeviceCodeHandler(deviceCode -> {
+            this.deviceCodeUrl = deviceCode.getVerificationUri();
+            this.status("Sign-in expired - enter code " + deviceCode.getUserCode() + " in your browser.");
+            this.refresh();
+        });
     }
 
     @Override
@@ -133,6 +139,7 @@ public final class RealmBridgeScreen extends Screen {
         this.core.async(() -> {
             final BedrockRealmsService service = this.core.realms();
             this.realms = service.getWorlds();
+            this.deviceCodeUrl = null;
             this.busy = false;
             this.refresh();
         }, e -> {
