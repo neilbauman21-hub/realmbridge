@@ -2,7 +2,7 @@
 server answers. Lets the bridge's whole join path (frontend, plugin hooks, realm
 resolution, backend connect) be exercised without launching the game.
 
-usage: python3 fakeclient.py [host] [port] [protocol] [--play SECONDS] [--swap AT] [--walk SPEED] [--fly 1] [--sprint 1]
+usage: python3 fakeclient.py [host] [port] [protocol] [--play SECONDS] [--swap AT] [--walk SPEED] [--fly 1] [--sprint 1] [--creative T:SLOT:ITEM:COUNT,...]
 
 --play keeps going past login: answers configuration (known packs, resource
 packs, keep-alives, pings), enters play, and prints which packets arrived, so
@@ -144,12 +144,13 @@ def configuration(conn):
             print("resource pack accepted")
 
 
-def play(conn, seconds, swap_at=None, walk=None, fly=False, sprint=False):
+def play(conn, seconds, swap_at=None, walk=None, fly=False, sprint=False, creative=None):
     """1.21.4 (769) play IDs: keep alive 0x27 -> 0x1A, click container 0x10,
     sync player position 0x42 -> accept teleport 0x00, set position 0x1C, tick end 0x0B."""
     counts = collections.Counter()
     sizes = collections.Counter()
     conn.sock.settimeout(5)  # a packet, once started, is read whole; select() paces the loop
+    creative = sorted(creative or [])
     first = time.time()
     pos = None
     next_tick = time.time()
@@ -163,6 +164,13 @@ def play(conn, seconds, swap_at=None, walk=None, fly=False, sprint=False):
                 sprint_sent = True
                 conn.send(0x28, varint(own_id) + varint(3) + varint(0))  # player command: start sprinting
                 print("PLAY: started sprinting at %.1fs" % (time.time() - first))
+            while creative and time.time() - first >= creative[0][0]:
+                at, slot, item_id, count = creative.pop(0)
+                item = varint(count) + (varint(item_id) + varint(0) + varint(0) if count > 0 else b"")
+                conn.send(0x36, struct.pack(">h", slot) + item)  # set creative mode slot
+                print("PLAY: creative set slot %d -> item %d x%d at %.1fs" % (slot, item_id, count, time.time() - first))
+                if not creative:
+                    break
             if walk and pos is not None and time.time() >= next_tick:
                 next_tick += 0.05
                 if fly and not flying:
@@ -204,6 +212,22 @@ def play(conn, seconds, swap_at=None, walk=None, fly=False, sprint=False):
             sizes[packet_id] += len(data)
             if packet_id == 0x2C and own_id is None and len(data) >= 4:  # login (play): own entity id
                 own_id = struct.unpack(">i", data[:4])[0]
+                try:  # walk to the game mode byte (1.21.4 layout)
+                    p2 = 5
+                    n, p2 = read_varint_bytes(data, p2)
+                    for _ in range(n):
+                        ln, p2 = read_varint_bytes(data, p2); p2 += ln
+                    for _ in range(3):
+                        _, p2 = read_varint_bytes(data, p2)
+                    p2 += 3
+                    _, p2 = read_varint_bytes(data, p2)
+                    ln, p2 = read_varint_bytes(data, p2); p2 += ln
+                    p2 += 8
+                    print("PLAY: game mode %d (0 survival, 1 creative, 2 adventure, 3 spectator)" % data[p2])
+                except Exception:
+                    pass
+            elif packet_id == 0x23 and len(data) >= 5 and data[0] == 3:  # game event: change game mode
+                print("PLAY: game mode changed to %.0f" % struct.unpack(">f", data[1:5])[0])
             elif packet_id == 0x7C and own_id is not None:  # update attributes
                 eid, p2 = read_varint_bytes(data, 0)
                 if eid == own_id:
@@ -248,7 +272,9 @@ def main():
     args, flags, argv = [], {}, sys.argv[1:]
     while argv:
         a = argv.pop(0)
-        if a.startswith("--"):
+        if a == "--creative":
+            flags["creative"] = [tuple(float(v) if i == 0 else int(v) for i, v in enumerate(step.split(":"))) for step in argv.pop(0).split(",")]
+        elif a.startswith("--"):
             flags[a[2:]] = float(argv.pop(0)) if argv and not argv[0].startswith("--") else 20
         else:
             args.append(a)
@@ -257,6 +283,7 @@ def main():
     walk = flags.get("walk")
     fly = bool(flags.get("fly"))
     sprint = bool(flags.get("sprint"))
+    creative = flags.get("creative")
     host = args[0] if len(args) > 0 else "127.0.0.1"
     port = int(args[1]) if len(args) > 1 else 25568
     protocol = int(args[2]) if len(args) > 2 else 769  # 1.21.4
@@ -266,7 +293,7 @@ def main():
         return result
     if not configuration(conn):
         return 5
-    return play(conn, play_seconds, swap_at, walk, fly, sprint)
+    return play(conn, play_seconds, swap_at, walk, fly, sprint, creative)
 
 
 if __name__ == "__main__":

@@ -343,8 +343,24 @@ public class ChunkTracker extends StoredObject {
         }
 
         final BedrockChunkSection section = chunk.getSections()[subChunkY + Math.abs(this.minY >> 4)];
-        section.mergeWith(this.handleBlockPalette(other));
-        section.applyPendingBlockUpdates(this.bedrockAirId());
+        if (!section.hasPendingBlockUpdates()) {
+            // VP+: the server sent this sub chunk again (duplicate answer to a re-request). Upstream
+            // threw "already has been merged" and kicked the player; take the fresher blocks instead.
+            try {
+                final BedrockChunkSection fresh = this.handleBlockPalette(other);
+                final java.util.List<com.viaversion.viaversion.api.minecraft.chunks.DataPalette> blocks = section.palettes(com.viaversion.viaversion.api.minecraft.chunks.PaletteType.BLOCKS);
+                final java.util.List<com.viaversion.viaversion.api.minecraft.chunks.DataPalette> freshBlocks = new java.util.ArrayList<>(fresh.palettes(com.viaversion.viaversion.api.minecraft.chunks.PaletteType.BLOCKS));
+                if (!freshBlocks.isEmpty()) {
+                    blocks.clear();
+                    blocks.addAll(freshBlocks);
+                }
+            } catch (Throwable e) {
+                ViaBedrock.getPlatform().getLogger().log(Level.FINE, "[VP+] ignored duplicate sub chunk " + position, e);
+            }
+        } else {
+            section.mergeWith(this.handleBlockPalette(other));
+            section.applyPendingBlockUpdates(this.bedrockAirId());
+        }
         blockEntities.forEach(blockEntity -> chunk.removeBlockEntityAt(blockEntity.position()));
         chunk.blockEntities().addAll(blockEntities);
         return true;

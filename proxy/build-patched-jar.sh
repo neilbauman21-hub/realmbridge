@@ -23,6 +23,6 @@ cp "$BASE_JAR" "$STAGE"
 [[ "$STAGE" == "$TARGET.new" ]] && mv -f "$STAGE" "$TARGET"
 
 
-echo "Patched jar installed: $TARGET"
+if [[ "$STAGE" == "$TARGET.new" ]]; then echo "Patched jar installed: $TARGET"; else echo "Patched jar staged: $STAGE (not installed)"; fi
 echo "Patched classes:"
 (cd "$OUT" && find . -name '*.class' | sed 's|^\./|  |')

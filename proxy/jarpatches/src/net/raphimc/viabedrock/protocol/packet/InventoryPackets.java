@@ -474,15 +474,30 @@ public final class InventoryPackets {
         });
         protocol.registerServerbound(ServerboundPackets26_3.SET_CREATIVE_MODE_SLOT, null, wrapper -> {
             wrapper.cancel();
-            wrapper.read(Types.SHORT); // slot
-            wrapper.read(VersionedTypes.V26_3.lengthPrefixedItem); // item
+            final short vppSlot = wrapper.read(Types.SHORT); // slot
+            final com.viaversion.viaversion.api.minecraft.item.Item vppItem = wrapper.read(VersionedTypes.V26_3.lengthPrefixedItem); // item
 
             final InventoryTracker inventoryTracker = wrapper.user().get(InventoryTracker.class);
             if (inventoryTracker.getPendingCloseContainer() != null) {
                 wrapper.cancel();
                 return;
             }
+            // VP+: turn the Java creative slot change into Bedrock item stack requests
+            if (wrapper.user().get(GameSessionStorage.class).isInventoryServerAuthoritative()
+                    && net.raphimc.viabedrock.experimental.VppCreative.handleSetSlot(wrapper.user(), vppSlot, vppItem)) {
+                return;
+            }
             PacketFactory.sendJavaContainerSetContent(wrapper.user(), inventoryTracker.getInventoryContainer());
+        });
+        protocol.registerClientbound(ClientboundBedrockPackets.CREATIVE_CONTENT, null, wrapper -> {
+            wrapper.cancel();
+            final byte[] vppData = wrapper.read(Types.REMAINING_BYTES); // VP+: keep the creative item list
+            net.raphimc.viabedrock.experimental.VppCreative.readCreativeContent(wrapper.user(), io.netty.buffer.Unpooled.wrappedBuffer(vppData));
+        });
+        protocol.registerClientbound(ClientboundBedrockPackets.ITEM_STACK_RESPONSE, null, wrapper -> {
+            wrapper.cancel();
+            final byte[] vppData = wrapper.read(Types.REMAINING_BYTES); // VP+: answers to our item stack requests
+            net.raphimc.viabedrock.experimental.VppCreative.handleResponse(wrapper.user(), io.netty.buffer.Unpooled.wrappedBuffer(vppData));
         });
         protocol.registerServerbound(ServerboundPackets26_3.CUSTOM_CLICK_ACTION, ServerboundBedrockPackets.MODAL_FORM_RESPONSE, wrapper -> {
             final String id = wrapper.read(Types.STRING); // id
