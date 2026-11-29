@@ -2,16 +2,21 @@
 server answers. Lets the bridge's whole join path (frontend, plugin hooks, realm
 resolution, backend connect) be exercised without launching the game.
 
-usage: python3 fakeclient.py [host] [port] [protocol] [--play SECONDS] [--swap AT]
+usage: python3 fakeclient.py [host] [port] [protocol] [--play SECONDS] [--swap AT] [--walk SPEED] [--fly 1] [--sprint 1]
 
 --play keeps going past login: answers configuration (known packs, resource
 packs, keep-alives, pings), enters play, and prints which packets arrived, so
 spawn + chunk streaming can be checked headless too. --swap AT sends one
 hotbar 1<->2 swap click (number-key style) AT seconds into play, to check
-whether the realm keeps inventory moves.
+whether the realm keeps inventory moves. --walk SPEED walks forward along +x at
+SPEED blocks/tick (0.2 ~ walking), sending per-tick positions + tick-end like the
+real client and applying the bridge's position corrections (absolute or
+relative) the way the Java client does, then reports how often and how far it
+got moved.
 """
 import collections
 import json
+import select
 import socket
 import struct
 import sys
@@ -139,34 +144,102 @@ def configuration(conn):
             print("resource pack accepted")
 
 
-def play(conn, seconds, swap_at=None):
-    """1.21.4 (769) play IDs: keep alive 0x27 -> 0x1A, click container 0x10."""
+def play(conn, seconds, swap_at=None, walk=None, fly=False, sprint=False):
+    """1.21.4 (769) play IDs: keep alive 0x27 -> 0x1A, click container 0x10,
+    sync player position 0x42 -> accept teleport 0x00, set position 0x1C, tick end 0x0B."""
     counts = collections.Counter()
     sizes = collections.Counter()
-    conn.sock.settimeout(1)
+    conn.sock.settimeout(5)  # a packet, once started, is read whole; select() paces the loop
     first = time.time()
+    pos = None
+    next_tick = time.time()
+    moves = []  # (time, kind, distance)
+    flying, climb = False, 0
+    own_id, self_hits = None, collections.Counter()
+    own_attrs, sprint_sent = [], False
     try:
         while time.time() - first < seconds:
+            if sprint and not sprint_sent and own_id is not None and pos is not None and time.time() - first > 3:
+                sprint_sent = True
+                conn.send(0x28, varint(own_id) + varint(3) + varint(0))  # player command: start sprinting
+                print("PLAY: started sprinting at %.1fs" % (time.time() - first))
+            if walk and pos is not None and time.time() >= next_tick:
+                next_tick += 0.05
+                if fly and not flying:
+                    flying = True
+                    conn.send(0x26, bytes([0x02]))  # player abilities: flying (creative)
+                    climb = 12
+                if climb > 0:
+                    climb -= 1
+                    pos[1] += 0.5
+                else:
+                    pos[0] += walk if time.time() - first < seconds / 2 else -walk  # out and back
+                conn.send(0x1C, struct.pack(">dddB", pos[0], pos[1], pos[2], 0 if fly else 1))
+                conn.send(0x0B)
             if swap_at is not None and time.time() - first >= swap_at:
                 swap_at = None
                 # window 0, state 0, slot 36 (hotbar 1), button 1 (key "2"), mode 2 = SWAP,
                 # no changed slots, empty carried item
                 conn.send(0x10, varint(0) + varint(0) + struct.pack(">hb", 36, 1) + varint(2) + varint(0) + varint(0))
                 print("PLAY: sent hotbar 1<->2 swap at %.1fs" % (time.time() - first))
-            try:
-                packet_id, data = conn.recv()
-            except socket.timeout:
+            if not select.select([conn.sock], [], [], 0.01 if walk else 1)[0]:
                 continue
+            packet_id, data = conn.recv()
             if packet_id == 0x27:
                 conn.send(0x1A, data[:8])
+            elif packet_id == 0x42 and len(data) >= 61:
+                tid, p2 = read_varint_bytes(data, 0)
+                x, y, z = struct.unpack(">ddd", data[p2:p2 + 24])
+                flags = struct.unpack(">i", data[p2 + 56:p2 + 60])[0]
+                if pos is None:
+                    pos = [x, y, z]
+                    print("PLAY: spawned at %.1f %.1f %.1f" % (x, y, z))
+                else:
+                    before = list(pos)
+                    pos = [pos[0] + x if flags & 1 else x, pos[1] + y if flags & 2 else y, pos[2] + z if flags & 4 else z]
+                    dist = sum((a - b) ** 2 for a, b in zip(pos, before)) ** 0.5
+                    moves.append((time.time() - first, "relative" if flags & 7 == 7 else "absolute", dist))
+                conn.send(0x00, varint(tid))
             counts[packet_id] += 1
             sizes[packet_id] += len(data)
+            if packet_id == 0x2C and own_id is None and len(data) >= 4:  # login (play): own entity id
+                own_id = struct.unpack(">i", data[:4])[0]
+            elif packet_id == 0x7C and own_id is not None:  # update attributes
+                eid, p2 = read_varint_bytes(data, 0)
+                if eid == own_id:
+                    try:
+                        n, p2 = read_varint_bytes(data, p2)
+                        for _ in range(n):
+                            aid, p2 = read_varint_bytes(data, p2)
+                            base = struct.unpack(">d", data[p2:p2 + 8])[0]; p2 += 8
+                            mods, p2 = read_varint_bytes(data, p2)
+                            for _ in range(mods):
+                                ln, p2 = read_varint_bytes(data, p2); p2 += ln + 8 + 1
+                            own_attrs.append((round(time.time() - first, 1), aid, round(base, 4)))
+                    except Exception:
+                        pass
+            elif packet_id in (0x20, 0x5d, 0x4d, 0x2F, 0x30, 0x31, 0x5e, 0x5f) and own_id is not None:
+                eid, _ = read_varint_bytes(data, 0)
+                if eid == own_id:
+                    self_hits[packet_id] += 1
     except EOFError as e:
         print("PLAY: connection closed after %.1fs (%s)" % (time.time() - first, e))
     total = sum(counts.values())
     print("PLAY: %d packets, %d KB in %.0fs" % (total, sum(sizes.values()) // 1024, time.time() - first))
     for packet_id, n in counts.most_common(12):
         print("  0x%02x x%d  %d KB" % (packet_id, n, sizes[packet_id] // 1024))
+    if own_attrs:
+        print("PLAY: attributes for us (t, id, base): %s" % own_attrs[-12:])
+    if own_id is not None:
+        print("PLAY: own entity id %d; entity packets aimed at us: %s" % (own_id, dict(("0x%02x" % k, v) for k, v in self_hits.items()) or "none"))
+    if walk:
+        rel = [m for m in moves if m[1] == "relative"]
+        ab = [m for m in moves if m[1] == "absolute"]
+        print("WALK: %d position packets from the bridge (%d relative nudges, %d absolute teleports)" % (len(moves), len(rel), len(ab)))
+        for t, kind, d in moves[:25]:
+            print("  %5.1fs %-8s moved %.2f" % (t, kind, d))
+        if pos:
+            print("WALK: ended at %.1f %.1f %.1f" % tuple(pos))
     big = [pid for pid in counts if sizes[pid] > 64 * 1024]
     return 0 if total > 50 and big else 4
 
@@ -181,6 +254,9 @@ def main():
             args.append(a)
     play_seconds = int(flags.get("play", 0))
     swap_at = flags.get("swap")
+    walk = flags.get("walk")
+    fly = bool(flags.get("fly"))
+    sprint = bool(flags.get("sprint"))
     host = args[0] if len(args) > 0 else "127.0.0.1"
     port = int(args[1]) if len(args) > 1 else 25568
     protocol = int(args[2]) if len(args) > 2 else 769  # 1.21.4
@@ -190,7 +266,7 @@ def main():
         return result
     if not configuration(conn):
         return 5
-    return play(conn, play_seconds, swap_at)
+    return play(conn, play_seconds, swap_at, walk, fly, sprint)
 
 
 if __name__ == "__main__":

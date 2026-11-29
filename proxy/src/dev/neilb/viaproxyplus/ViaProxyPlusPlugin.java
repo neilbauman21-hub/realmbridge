@@ -128,6 +128,22 @@ public class ViaProxyPlusPlugin extends ViaProxyPlugin {
         }
     }
 
+    // keyed weakly by the connection itself (a boxed identity hash was collected at once, so it logged every sweep)
+    private final java.util.Set<UserConnection> loggedSessions =
+            java.util.Collections.synchronizedSet(java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>()));
+
+    /** Logs the server's inventory mode once per connection (drives how clicks must be sent). */
+    private void logSessionMode(final UserConnection user) {
+        try {
+            final net.raphimc.viabedrock.protocol.storage.GameSessionStorage session =
+                    user.get(net.raphimc.viabedrock.protocol.storage.GameSessionStorage.class);
+            if (session == null || !this.loggedSessions.add(user)) return;
+            LOGGER.log(Level.INFO, "[VP+] server inventory mode: "
+                    + (session.isInventoryServerAuthoritative() ? "SERVER-AUTHORITATIVE" : "legacy (client-authoritative)"));
+        } catch (Throwable ignored) {
+        }
+    }
+
     /**
      * Pushes ViaBedrock's tracked player inventory state to every connected
      * Java client. The tracker state is authoritative (it follows the Bedrock
@@ -135,20 +151,6 @@ public class ViaProxyPlusPlugin extends ViaProxyPlugin {
      *
      * Returns the number of connections resynced.
      */
-    private final java.util.Set<Integer> loggedSessions = java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
-
-    /** Logs the server's inventory mode once per connection (drives how clicks must be sent). */
-    private void logSessionMode(final UserConnection user) {
-        try {
-            final net.raphimc.viabedrock.protocol.storage.GameSessionStorage session =
-                    user.get(net.raphimc.viabedrock.protocol.storage.GameSessionStorage.class);
-            if (session == null || !this.loggedSessions.add(System.identityHashCode(user))) return;
-            LOGGER.log(Level.INFO, "[VP+] server inventory mode: "
-                    + (session.isInventoryServerAuthoritative() ? "SERVER-AUTHORITATIVE" : "legacy (client-authoritative)"));
-        } catch (Throwable ignored) {
-        }
-    }
-
     private int resyncAllInventories() {
         int count = 0;
         try {
@@ -161,6 +163,11 @@ public class ViaProxyPlusPlugin extends ViaProxyPlugin {
                     continue; // not a Bedrock session
                 }
                 this.logSessionMode(user);
+                try {
+                    final String moveStats = net.raphimc.viabedrock.experimental.VppResync.drainMoveStats(user);
+                    if (moveStats != null) LOGGER.log(Level.INFO, moveStats);
+                } catch (Throwable ignored) { // older bridge jar without the movement telemetry
+                }
                 // Don't clobber an open chest/furnace UI mid-interaction.
                 if (tracker.getCurrentContainer() != null || tracker.getPendingCloseContainer() != null) {
                     continue;

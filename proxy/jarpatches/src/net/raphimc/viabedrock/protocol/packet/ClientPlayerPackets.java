@@ -186,43 +186,39 @@ public final class ClientPlayerPackets {
                         return;
                     }
 
-                    // VP+ history-based correction: the server corrects our position at an
-                    // old tick. Teleporting to that stale position yanks the player back by
-                    // however far they moved since. Instead compute the server-vs-client error
-                    // AT that tick and apply only the error to the current position.
+                    // VP+ smooth corrections: the server corrects our position at an old tick.
+                    // Work out the server-vs-client error AT that tick (minus any nudges we already
+                    // applied since), then slide the client by that error relative to where it is
+                    // now - a short glide instead of being yanked back to a stale position.
+                    double vppHardErr = 99; // no history for that tick
                     final float[] vppHist = net.raphimc.viabedrock.experimental.VppResync.getTickPosition(wrapper.user(), tick);
                     if (vppHist != null) {
-                        final float vppEx = position.x() - vppHist[0];
-                        final float vppEy = position.y() - vppHist[1];
-                        final float vppEz = position.z() - vppHist[2];
+                        final float[] vppDone = net.raphimc.viabedrock.experimental.VppResync.correctionSince(wrapper.user(), tick);
+                        final float vppEx = position.x() - vppHist[0] - vppDone[0];
+                        float vppEy = position.y() - vppHist[1] - vppDone[1];
+                        final float vppEz = position.z() - vppHist[2] - vppDone[2];
                         final double vppErr = Math.sqrt(vppEx * vppEx + vppEy * vppEy + vppEz * vppEz);
+                        vppHardErr = vppErr;
                         if (vppErr < 0.03) { // server effectively agrees; no client action needed
-                            ViaBedrock.getPlatform().getLogger().log(java.util.logging.Level.FINE, String.format(
-                                    "[VP+ diag] correction tick=%d err=%.3f AGREED (skipped)", tick, vppErr));
+                            net.raphimc.viabedrock.experimental.VppResync.noteCorrection(wrapper.user(), vppErr, "agreed");
                             wrapper.cancel();
                             return;
                         }
                         if (vppErr < 4.0) {
-                            // Soften small persistent disagreements: apply a fraction per correction so
-                            // the client drifts to the server position instead of snapping. While
-                            // airborne with a mostly-vertical error (falling physics mismatch), apply
-                            // almost nothing - the server re-anchors us on landing.
-                            final boolean vppAirborneY = !onGround && Math.abs(vppEy) > 0.5F * vppErr;
-                            final float vppScale = vppAirborneY ? 0.08F : (vppErr < 1.5F ? 0.35F : 1.0F);
-                            final Position3f vppAdjusted = new Position3f(
-                                    clientPlayer.position().x() + vppEx * vppScale,
-                                    clientPlayer.position().y() + vppEy * vppScale,
-                                    clientPlayer.position().z() + vppEz * vppScale);
-                            ViaBedrock.getPlatform().getLogger().log(java.util.logging.Level.FINE, String.format(
-                                    "[VP+ diag] correction tick=%d err=%.3f (ex=%.2f ey=%.2f ez=%.2f) ADJUSTED x%.2f", tick, vppErr, vppEx, vppEy, vppEz, vppScale));
-                            clientPlayer.setPosition(vppAdjusted);
-                            clientPlayer.setOnGround(onGround);
-                            clientPlayer.writePlayerPositionPacketToClient(wrapper, Relative.union(Relative.ROTATION, Relative.VELOCITY), true);
+                            // Mid-air vertical disagreement is jump/fall physics drift that the server
+                            // re-anchors on landing; fighting it mid-jump feels worse than the drift.
+                            if (!onGround && Math.abs(vppEy) > 0.5F * vppErr) {
+                                vppEy *= 0.1F;
+                            }
+                            net.raphimc.viabedrock.experimental.VppResync.noteCorrection(wrapper.user(), vppErr, "smoothed");
+                            net.raphimc.viabedrock.experimental.VppResync.queueSlide(wrapper.user(), vppEx, vppEy, vppEz, vppErr < 0.6 ? 1 : 3);
+                            net.raphimc.viabedrock.experimental.VppResync.stepSlide(wrapper.user(), clientPlayer);
+                            wrapper.cancel();
                             return;
                         }
                     }
-                    ViaBedrock.getPlatform().getLogger().log(java.util.logging.Level.FINE, String.format(
-                            "[VP+ diag] correction tick=%d age=%d HARD teleport (history=%s)", tick, clientPlayer.age(), vppHist != null));
+                    net.raphimc.viabedrock.experimental.VppResync.noteCorrection(wrapper.user(), vppHardErr, "hard");
+                    net.raphimc.viabedrock.experimental.VppResync.clearSlide(wrapper.user());
                     clientPlayer.setPosition(position);
                     clientPlayer.setOnGround(onGround);
                     clientPlayer.writePlayerPositionPacketToClient(wrapper, Relative.union(Relative.ROTATION, Relative.VELOCITY), true);
@@ -645,6 +641,10 @@ public final class ClientPlayerPackets {
 
             clientPlayer.authInputData().clear();
             clientPlayer.authInputBlockActions().clear();
+            // VP+ smooth corrections: step a queued slide only after this tick's input is
+            // written, so the nudge never shows up as player movement (positionDelta feeds
+            // the reported delta and the derived analog input).
+            net.raphimc.viabedrock.experimental.VppResync.stepSlide(wrapper.user(), clientPlayer);
         });
         protocol.registerServerbound(ServerboundPackets26_3.PLAYER_ABILITIES, null, wrapper -> {
             wrapper.cancel();

@@ -179,4 +179,123 @@ public final class VppResync {
         }, 300, TimeUnit.MILLISECONDS);
     }
 
+
+    // ---- Smooth movement corrections ----
+    // A server correction is turned into a relative nudge that is spread over a few
+    // ticks (a quick slide instead of a snap). Every nudge is logged with the client
+    // tick it was applied at, so a later correction that refers to an earlier tick
+    // doesn't apply the same error twice.
+
+    public static final class MoveState {
+        float remX, remY, remZ;
+        int stepsLeft;
+        final java.util.ArrayDeque<float[]> applied = new java.util.ArrayDeque<>(); // {tick, dx, dy, dz}
+        // telemetry for the current window
+        int corrections, agreed, smoothed, hard, chunkHolds;
+        double errSum, errMax;
+        long windowStart = System.currentTimeMillis();
+    }
+
+    private static final java.util.Map<UserConnection, MoveState> MOVE_STATES =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
+    public static MoveState moveState(final UserConnection user) {
+        return MOVE_STATES.computeIfAbsent(user, u -> new MoveState());
+    }
+
+    /** Nudges applied at or after {@code tick}, plus what is still queued. */
+    public static float[] correctionSince(final UserConnection user, final long tick) {
+        final MoveState st = moveState(user);
+        synchronized (st) {
+            float x = st.remX, y = st.remY, z = st.remZ;
+            for (float[] a : st.applied) {
+                if ((long) a[0] >= tick) {
+                    x += a[1];
+                    y += a[2];
+                    z += a[3];
+                }
+            }
+            return new float[]{x, y, z};
+        }
+    }
+
+    /** Replaces any queued slide with a new one of {@code steps} ticks. */
+    public static void queueSlide(final UserConnection user, final float dx, final float dy, final float dz, final int steps) {
+        final MoveState st = moveState(user);
+        synchronized (st) {
+            st.remX = dx;
+            st.remY = dy;
+            st.remZ = dz;
+            st.stepsLeft = Math.max(1, steps);
+        }
+    }
+
+    public static void clearSlide(final UserConnection user) {
+        final MoveState st = moveState(user);
+        synchronized (st) {
+            st.remX = st.remY = st.remZ = 0F;
+            st.stepsLeft = 0;
+            st.applied.clear();
+        }
+    }
+
+    /** Applies one step of the queued slide (call once per client tick, after the tick position is recorded). */
+    public static void stepSlide(final UserConnection user, final net.raphimc.viabedrock.api.model.entity.ClientPlayerEntity player) {
+        final MoveState st = moveState(user);
+        final float dx, dy, dz;
+        synchronized (st) {
+            if (st.stepsLeft <= 0) return;
+            dx = st.remX / st.stepsLeft;
+            dy = st.remY / st.stepsLeft;
+            dz = st.remZ / st.stepsLeft;
+            st.remX -= dx;
+            st.remY -= dy;
+            st.remZ -= dz;
+            st.stepsLeft--;
+            st.applied.addLast(new float[]{(float) player.age(), dx, dy, dz});
+            while (st.applied.size() > 64) st.applied.pollFirst();
+        }
+        player.sendRelativeCorrection(dx, dy, dz);
+    }
+
+    public static void noteCorrection(final UserConnection user, final double err, final String outcome) {
+        final MoveState st = moveState(user);
+        synchronized (st) {
+            st.corrections++;
+            st.errSum += err;
+            st.errMax = Math.max(st.errMax, err);
+            switch (outcome) {
+                case "agreed" -> st.agreed++;
+                case "smoothed" -> st.smoothed++;
+                default -> st.hard++;
+            }
+        }
+    }
+
+    public static void noteChunkHold(final UserConnection user) {
+        final MoveState st = moveState(user);
+        synchronized (st) {
+            st.chunkHolds++;
+        }
+    }
+
+    /** One-line summary of the movement window, or null if nothing happened. Resets the window. */
+    public static String drainMoveStats(final UserConnection user) {
+        final MoveState st = MOVE_STATES.get(user);
+        if (st == null) return null;
+        synchronized (st) {
+            final long now = System.currentTimeMillis();
+            final long secs = Math.max(1, (now - st.windowStart) / 1000);
+            String line = null;
+            if (st.corrections > 0 || st.chunkHolds > 0) {
+                line = String.format("[VP+ move] last %ds: %d server corrections (%d agreed, %d smoothed, %d hard), avg err %.2f max %.2f, %d chunk-edge holds",
+                        secs, st.corrections, st.agreed, st.smoothed, st.hard,
+                        st.corrections == 0 ? 0 : st.errSum / st.corrections, st.errMax, st.chunkHolds);
+            }
+            st.corrections = st.agreed = st.smoothed = st.hard = st.chunkHolds = 0;
+            st.errSum = st.errMax = 0;
+            st.windowStart = now;
+            return line;
+        }
+    }
 }

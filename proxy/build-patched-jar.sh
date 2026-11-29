@@ -15,8 +15,12 @@ rm -rf "$OUT" && mkdir -p "$OUT"
 javac -proc:none --release 17 -cp "$BASE_JAR" -d "$OUT" \
   $(find "$HERE/jarpatches/src" -name '*.java')
 
-cp "$BASE_JAR" "$TARGET"
-(cd "$OUT" && jar -uf "$TARGET" $(find . -name '*.class'))
+# Build next to the target and swap it in with a rename: a bridge that is running
+# keeps reading its old (still open) jar instead of having it rewritten under it.
+STAGE="${STAGE:-$TARGET.new}"
+cp "$BASE_JAR" "$STAGE"
+(cd "$OUT" && jar -uf "$STAGE" $(find . -name '*.class'))
+[[ "$STAGE" == "$TARGET.new" ]] && mv -f "$STAGE" "$TARGET"
 
 
 echo "Patched jar installed: $TARGET"
