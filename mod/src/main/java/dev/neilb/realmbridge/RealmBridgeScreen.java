@@ -146,8 +146,7 @@ public final class RealmBridgeScreen extends Screen {
     private void loadRealms() {
         this.busy = true;
         this.core.async(() -> {
-            final BedrockRealmsService service = this.core.realms();
-            this.realms = service.getWorlds();
+            this.realms = JoinFlow.withNetRetry(() -> this.core.realms().getWorlds(), this::status);
             try {
                 this.invites = this.core.pendingInvites();
             } catch (Exception e) {
@@ -159,7 +158,9 @@ public final class RealmBridgeScreen extends Screen {
             this.refresh();
         }, e -> {
             this.busy = false;
-            this.status("Could not load realms: " + e.getMessage());
+            this.status(JoinFlow.isNetworkError(e)
+                    ? "Can't reach Minecraft's servers - check your wifi, then reopen this screen."
+                    : "Could not load realms: " + e.getMessage());
         });
     }
 

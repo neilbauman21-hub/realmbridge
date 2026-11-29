@@ -70,16 +70,18 @@ public final class JoinFlow {
                     ServerAddress.parseString(ViaProxyRunner.BIND),
                     new ServerData(target.getName() + " (Bedrock)", ViaProxyRunner.BIND, ServerData.Type.OTHER),
                     false, null));
-        }, e -> status.accept("Failed: " + rootMessage(e)));
+        }, e -> status.accept(isNetworkError(e)
+                ? "Can't reach Minecraft's servers - check your wifi and try again."
+                : "Failed: " + rootMessage(e)));
     }
 
     /** Polls the Realms API until the session address stops changing. */
     private static RealmsJoinInformation awaitStableJoin(final RealmBridgeCore core, final RealmsServer target,
                                                         final Consumer<String> status) throws Exception {
-        RealmsJoinInformation join = core.realms().joinWorld(target);
+        RealmsJoinInformation join = withNetRetry(() -> core.realms().joinWorld(target), status);
         for (int poll = 0; poll < 6; poll++) {
             Thread.sleep(2500);
-            final RealmsJoinInformation next = core.realms().joinWorld(target);
+            final RealmsJoinInformation next = withNetRetry(() -> core.realms().joinWorld(target), status);
             if (next.getAddress().equals(join.getAddress())) {
                 return next; // the realm session has settled
             }
@@ -87,6 +89,34 @@ public final class JoinFlow {
             status.accept("Waiting for the realm to finish starting...");
         }
         return join;
+    }
+
+    private static final long[] NET_BACKOFF_MS = {2000, 4000, 8000};
+
+    /** Runs a network call, riding out short wifi drops instead of failing the join. */
+    static <T> T withNetRetry(final java.util.concurrent.Callable<T> call, final Consumer<String> status) throws Exception {
+        for (int tryNo = 0; ; tryNo++) {
+            try {
+                return call.call();
+            } catch (Exception e) {
+                if (!isNetworkError(e) || tryNo >= NET_BACKOFF_MS.length) throw e;
+                RealmBridgeCore.LOGGER.warn("Network error ({}), retrying in {} ms", rootMessage(e), NET_BACKOFF_MS[tryNo]);
+                status.accept("Connection is slow, retrying (" + (tryNo + 2) + "/" + (NET_BACKOFF_MS.length + 1) + ")...");
+                Thread.sleep(NET_BACKOFF_MS[tryNo]);
+            }
+        }
+    }
+
+    static boolean isNetworkError(Throwable e) {
+        for (; e != null; e = e.getCause()) {
+            if (e instanceof java.net.http.HttpTimeoutException || e instanceof java.net.ConnectException
+                    || e instanceof java.net.UnknownHostException || e instanceof java.net.SocketTimeoutException
+                    || e instanceof java.net.NoRouteToHostException || e instanceof java.nio.channels.UnresolvedAddressException
+                    || (e instanceof java.io.IOException && String.valueOf(e.getMessage()).contains("Connection reset"))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Called when a disconnect screen appears; retries a failed realm connection. */
