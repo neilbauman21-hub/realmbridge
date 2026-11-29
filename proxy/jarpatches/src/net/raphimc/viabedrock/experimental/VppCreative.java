@@ -63,7 +63,7 @@ public final class VppCreative {
         final Map<Integer, Runnable> reverts = new HashMap<>();
         Lifted lifted;
         boolean warnedUnknown;
-        boolean inventoryOpened;
+        long inventoryOpenSentAt;
     }
 
     private static final Map<UserConnection, State> STATES = Collections.synchronizedMap(new WeakHashMap<>());
@@ -328,6 +328,134 @@ public final class VppCreative {
         return false;
     }
 
+    // ---- regular inventory clicks (survival / containers) -----------------------------
+
+    /** One slot changed by a click: before -> after. */
+    public record SlotChange(Container container, int slot, BedrockItem from, BedrockItem to) {
+    }
+
+    /**
+     * Sends the item stack request equivalent of a click that changed {@code changes} (already
+     * computed by the click engine, not yet applied). {@code dropped} is what went into the world.
+     *
+     * @return false if a slot couldn't be named (caller falls back to the legacy transaction)
+     */
+    public static boolean sendClick(final UserConnection user, final List<SlotChange> changes, final BedrockItem dropped) {
+        final InventoryTracker tracker = user.get(InventoryTracker.class);
+        if (tracker == null) return false;
+        final State st = state(user);
+        final Request request = new Request(nextId(st));
+        final Map<String, Integer> ids = new HashMap<>(); // current stack id per slot within this request
+
+        record Part(Slot slot, BedrockItem from, BedrockItem to) {
+        }
+        final List<Part> parts = new ArrayList<>();
+        for (SlotChange c : changes) {
+            final Slot slot = nameSlot(user, tracker, c.container(), c.slot());
+            if (slot == null) return false;
+            parts.add(new Part(slot, c.from(), c.to()));
+            ids.put(slot.name() + ":" + slot.index(), netId(c.from()));
+        }
+        final java.util.function.Function<Part, String> keyOf = p -> p.slot().name() + ":" + p.slot().index();
+
+        // swaps: two slots that traded different items
+        final List<Part> rest = new ArrayList<>(parts);
+        for (int i = 0; i < rest.size(); i++) {
+            final Part a = rest.get(i);
+            if (a.from().isEmpty() || a.to().isEmpty() || same(a.from(), a.to())) continue;
+            for (int j = i + 1; j < rest.size(); j++) {
+                final Part b = rest.get(j);
+                if (!b.from().isEmpty() && !b.to().isEmpty() && same(a.from(), b.to()) && same(b.from(), a.to())) {
+                    request.swap(slotInfo(a.slot(), ids.get(keyOf.apply(a))), slotInfo(b.slot(), ids.get(keyOf.apply(b))));
+                    rest.remove(j);
+                    rest.remove(i);
+                    i--;
+                    break;
+                }
+            }
+        }
+        // transfers: slots that lost items feed slots that gained the same item
+        final List<int[]> sources = new ArrayList<>(); // {partIndex, amountLeft}
+        final List<int[]> sinks = new ArrayList<>();
+        for (int i = 0; i < rest.size(); i++) {
+            final Part p = rest.get(i);
+            final int delta = p.to().amount() * (p.to().isEmpty() ? 0 : 1) - p.from().amount() * (p.from().isEmpty() ? 0 : 1);
+            if (!p.from().isEmpty() && !p.to().isEmpty() && !same(p.from(), p.to())) return false; // unpaired item change
+            if (delta < 0) sources.add(new int[]{i, -delta});
+            else if (delta > 0) sinks.add(new int[]{i, delta});
+        }
+        for (int[] sink : sinks) {
+            final Part dst = rest.get(sink[0]);
+            final BedrockItem item = dst.to();
+            for (int[] source : sources) {
+                if (sink[1] == 0) break;
+                if (source[1] == 0) continue;
+                final Part src = rest.get(source[0]);
+                if (!same(src.from(), item)) continue;
+                final int n = Math.min(sink[1], source[1]);
+                final String dstKey = keyOf.apply(dst);
+                final String srcKey = keyOf.apply(src);
+                request.transfer(dst.slot().name() == ContainerEnumName.CursorContainer ? TAKE : PLACE, n,
+                        slotInfo(src.slot(), ids.get(srcKey)), slotInfo(dst.slot(), ids.get(dstKey)));
+                if (ids.get(dstKey) == 0) ids.put(dstKey, request.id); // a new stack made in this request
+                sink[1] -= n;
+                source[1] -= n;
+            }
+            if (sink[1] != 0) return false; // gained items from nowhere
+        }
+        for (int[] source : sources) { // what is left went into the world
+            if (source[1] == 0) continue;
+            if (dropped == null || dropped.isEmpty()) return false;
+            final Part src = rest.get(source[0]);
+            request.drop(source[1], slotInfo(src.slot(), ids.get(keyOf.apply(src))));
+        }
+        if (request.actions.isEmpty()) return true;
+
+        final boolean playerInventory = tracker.getCurrentContainer() == null;
+        if (playerInventory) ensureInventoryOpen(user);
+        synchronized (st) {
+            st.reverts.put(request.id, () -> {
+                for (SlotChange c : changes) c.container().setItem(c.slot(), c.from());
+            });
+        }
+        send(user, List.of(request));
+        return true;
+    }
+
+    private static boolean same(final BedrockItem a, final BedrockItem b) {
+        return !a.isEmpty() && !b.isEmpty() && a.identifier() == b.identifier() && a.data() == b.data();
+    }
+
+    /** Bedrock container name + slot for a tracked container slot. */
+    private static Slot nameSlot(final UserConnection user, final InventoryTracker tracker, final Container container, final int slot) {
+        if (container == tracker.getInventoryContainer()) {
+            return new Slot(container, slot, slot < 9 ? ContainerEnumName.HotbarContainer : ContainerEnumName.InventoryContainer);
+        }
+        if (container == tracker.getHudContainer()) {
+            if (slot == 0) return new Slot(container, 0, ContainerEnumName.CursorContainer);
+            if (slot >= 28 && slot <= 31) return new Slot(container, slot, ContainerEnumName.CraftingInputContainer);
+            return null;
+        }
+        if (container == tracker.getArmorContainer()) return new Slot(container, slot, ContainerEnumName.ArmorContainer);
+        if (container == tracker.getOffhandContainer()) return new Slot(container, 1, ContainerEnumName.OffhandContainer);
+        if (container.type() == net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerType.CONTAINER) {
+            return new Slot(container, slot, chestName(user, container));
+        }
+        return null;
+    }
+
+    private static ContainerEnumName chestName(final UserConnection user, final Container container) {
+        try {
+            final net.raphimc.viabedrock.protocol.storage.ChunkTracker chunks = user.get(net.raphimc.viabedrock.protocol.storage.ChunkTracker.class);
+            final net.raphimc.viabedrock.protocol.rewriter.BlockStateRewriter blocks = user.get(net.raphimc.viabedrock.protocol.rewriter.BlockStateRewriter.class);
+            final String tag = String.valueOf(blocks.tag(chunks.getBlockState(container.position()))).toLowerCase(java.util.Locale.ROOT);
+            if (tag.contains("barrel")) return ContainerEnumName.BarrelContainer;
+            if (tag.contains("shulker")) return ContainerEnumName.ShulkerBoxContainer;
+        } catch (Throwable ignored) {
+        }
+        return ContainerEnumName.LevelEntityContainer;
+    }
+
     // ---- server answers -------------------------------------------------------------
 
     /** Applies an ITEM_STACK_RESPONSE: new stack ids/counts on success, undo the prediction on rejection. */
@@ -391,6 +519,15 @@ public final class VppCreative {
                 index = 0;
             }
             case ArmorContainer -> container = tracker.getArmorContainer();
+            case OffhandContainer -> {
+                container = tracker.getOffhandContainer();
+                index = 0;
+            }
+            case CraftingInputContainer -> container = tracker.getHudContainer();
+            case LevelEntityContainer, BarrelContainer, ShulkerBoxContainer -> {
+                container = tracker.getCurrentContainer();
+                if (container == null) return false;
+            }
             default -> {
                 return false;
             }
@@ -511,9 +648,13 @@ public final class VppCreative {
     /** Bedrock only accepts creative crafts while the player's inventory screen is open on the server. */
     private static void ensureInventoryOpen(final UserConnection user) {
         final State st = state(user);
+        final InventoryTracker tracker = user.get(InventoryTracker.class);
+        if (tracker == null || tracker.isAnyScreenOpen()) return; // already open (or a chest is), nothing to do
         synchronized (st) {
-            if (st.inventoryOpened) return;
-            st.inventoryOpened = true;
+            // One open request in flight at a time: a second ContainerOpen while the first is open
+            // makes the bridge close every screen.
+            if (System.currentTimeMillis() - st.inventoryOpenSentAt < 2000) return;
+            st.inventoryOpenSentAt = System.currentTimeMillis();
         }
         final net.raphimc.viabedrock.protocol.storage.EntityTracker entityTracker = user.get(net.raphimc.viabedrock.protocol.storage.EntityTracker.class);
         if (entityTracker == null) return;

@@ -53,8 +53,11 @@ public final class VppInventoryClicks {
      *
      * @param open the open container, or null for the player's own inventory window
      */
-    private static Target resolve(final InventoryTracker tracker, final Container open, final int javaSlot) {
+    private static Target resolve(final InventoryTracker tracker, Container open, final int javaSlot) {
         final Container inventory = tracker.getInventoryContainer();
+        if (open != null && open.type() == net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerType.INVENTORY) {
+            open = null; // the server-side "inventory screen" is just the player's own inventory window
+        }
         if (open == null) { // player inventory window
             if (javaSlot >= 36 && javaSlot <= 44) return new Target(inventory, javaSlot - 36); // hotbar
             if (javaSlot >= 9 && javaSlot <= 35) return new Target(inventory, javaSlot); // main
@@ -257,6 +260,18 @@ public final class VppInventoryClicks {
 
     /** Applies the changes to the tracked containers and sends the matching transaction. */
     private static void applyAndReport(final UserConnection user, final List<Change> changes, final BedrockItem droppedItem) {
+        // VP+: servers with server-authoritative inventories ignore legacy transactions - send item stack requests
+        final net.raphimc.viabedrock.protocol.storage.GameSessionStorage session = user.get(net.raphimc.viabedrock.protocol.storage.GameSessionStorage.class);
+        if (session != null && session.isInventoryServerAuthoritative()) {
+            final List<VppCreative.SlotChange> slotChanges = new ArrayList<>(changes.size());
+            for (final Change change : changes) {
+                slotChanges.add(new VppCreative.SlotChange(change.container(), change.slot(), change.from(), change.to()));
+            }
+            if (VppCreative.sendClick(user, slotChanges, droppedItem)) {
+                for (final Change change : changes) change.container().setItem(change.slot(), change.to());
+                return;
+            }
+        }
         final List<InventoryActionData> actions = new ArrayList<>(changes.size() + 1);
         for (final Change change : changes) {
             actions.add(new InventoryActionData(
