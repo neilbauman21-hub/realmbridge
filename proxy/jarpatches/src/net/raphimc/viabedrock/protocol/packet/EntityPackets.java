@@ -702,7 +702,8 @@ public final class EntityPackets {
             }
             final net.raphimc.viabedrock.protocol.model.BedrockItem vppPicked =
                     net.raphimc.viabedrock.experimental.VppResync.takeItemEntity(wrapper.user(), itemEntityRuntimeId);
-            if (collectorEntity == entityTracker.getClientPlayer() && vppPicked != null && !vppPicked.isEmpty()) {
+            if (collectorEntity == entityTracker.getClientPlayer() && vppPicked != null && !vppPicked.isEmpty()
+                    && !wrapper.user().get(GameSessionStorage.class).isInventoryServerAuthoritative()) { // server-authoritative servers send the slot themselves (emulating doubled pickups)
                 net.raphimc.viabedrock.experimental.VppResync.emulatePickup(wrapper.user(), vppPicked); // VP+ Bedrock-client pickup behavior
             }
             wrapper.write(Types.VAR_INT, itemEntity.javaId()); // item entity id
