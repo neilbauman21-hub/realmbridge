@@ -84,6 +84,7 @@ public final class WorldPackets {
         }
 
         final IntObjectPair<BlockEntity> remappedBlock = chunkTracker.handleBlockChange(position, layer, blockState);
+        net.raphimc.viabedrock.experimental.VppAcks.onBlockUpdate(wrapper.user(), position); // VP+ deferred acks
         if (remappedBlock == null) {
             wrapper.cancel();
             return;
@@ -431,6 +432,7 @@ public final class WorldPackets {
             for (int layer = 0; layer < blockUpdatesArray.length; layer++) {
                 for (BlockChangeEntry entry : blockUpdatesArray[layer]) {
                     final IntObjectPair<BlockEntity> remappedBlock = chunkTracker.handleBlockChange(entry.position(), layer, entry.blockState());
+                    net.raphimc.viabedrock.experimental.VppAcks.onBlockUpdate(wrapper.user(), entry.position()); // VP+ deferred acks
                     if (remappedBlock == null) {
                         continue;
                     }

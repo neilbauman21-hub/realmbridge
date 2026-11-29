@@ -177,6 +177,7 @@ public final class EntityPackets {
             final List<EntityData> javaEntityData = new ArrayList<>();
             entity.updateEntityData(entityData, javaEntityData);
             javaEntityData.add(new EntityData(entity.getJavaEntityDataIndex(EntityDataFields.ITEM), VersionedTypes.V26_3.entityDataTypes.itemType, itemRewriter.javaItem(item)));
+            net.raphimc.viabedrock.experimental.VppEntityDedup.record(entity, javaEntityData); // VP+
             final PacketWrapper setEntityData = PacketWrapper.create(ClientboundPackets26_3.SET_ENTITY_DATA, wrapper.user());
             setEntityData.write(Types.VAR_INT, entity.javaId()); // entity id
             setEntityData.write(VersionedTypes.V26_3.entityDataList, javaEntityData); // entity data
@@ -518,9 +519,16 @@ public final class EntityPackets {
                 return;
             }
 
-            final List<EntityData> javaEntityData = new ArrayList<>();
+            List<EntityData> javaEntityData = new ArrayList<>();
             entity.updateEntityData(entityData, javaEntityData);
             entity.translateEntityProperties(entityProperties, javaEntityData);
+            if (entity != entityTracker.getClientPlayer()) { // VP+: drop fields the client already has
+                javaEntityData = net.raphimc.viabedrock.experimental.VppEntityDedup.changed(entity, javaEntityData);
+                if (javaEntityData.isEmpty()) {
+                    wrapper.cancel();
+                    return;
+                }
+            }
             wrapper.write(Types.VAR_INT, entity.javaId()); // entity id
             wrapper.write(VersionedTypes.V26_3.entityDataList, javaEntityData); // entity data
         });

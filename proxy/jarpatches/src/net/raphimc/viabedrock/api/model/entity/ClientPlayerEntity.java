@@ -141,6 +141,7 @@ public class ClientPlayerEntity extends PlayerEntity {
     }
 
     public void writePlayerPositionPacketToClient(final PacketWrapper wrapper, final Set<Relative> relatives, final boolean fakeTeleport) {
+        net.raphimc.viabedrock.experimental.VppResync.noteTeleport(this.user); // VP+ telemetry: who teleports the player
         this.pendingTeleportId = this.teleportId.getAndIncrement();
 
         wrapper.write(Types.VAR_INT, this.pendingTeleportId * (fakeTeleport ? -1 : 1)); // teleport id

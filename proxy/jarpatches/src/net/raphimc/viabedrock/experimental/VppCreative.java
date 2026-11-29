@@ -218,22 +218,43 @@ public final class VppCreative {
             // CraftCreative, CraftResultsDeprecated, (Destroy what's there), Place from the created output.
             final String identifier = itemRewriter.getItems().inverse().get(entry.item().identifier());
             if (identifier == null) return unknownItem(st, javaItem);
-            final Request request = new Request(nextId(st));
-            request.craftCreative(entry.netId());
-            request.craftResults(identifier, entry.item().data(), count, entry.item().blockRuntimeId());
-            if (!current.isEmpty()) {
-                request.destroy(current.amount(), slotInfo(slot, netId(current)));
+            final List<Request> requests = new ArrayList<>();
+            final boolean sameItem = !current.isEmpty() && current.identifier() == entry.item().identifier() && current.data() == entry.item().data();
+            int toCreate = count;
+            int placeOnto = 0;
+            if (sameItem) {
+                if (count == current.amount()) return true; // nothing changed
+                if (count < current.amount()) { // fewer: destroy the difference
+                    final Request shrink = new Request(nextId(st));
+                    shrink.destroy(current.amount() - count, slotInfo(slot, netId(current)));
+                    requests.add(shrink);
+                    toCreate = 0;
+                } else { // more: create the difference onto the existing stack
+                    toCreate = count - current.amount();
+                    placeOnto = netId(current);
+                }
+            } else if (!current.isEmpty()) {
+                // Bedrock refuses a Destroy inside a creative craft (CannotDestroyItem): clear the slot first.
+                final Request clear = new Request(nextId(st));
+                clear.destroy(current.amount(), slotInfo(slot, netId(current)));
+                requests.add(clear);
             }
-            request.transfer(PLACE, count, slotInfoCreated(request.id), slotInfo(slot, 0));
+            if (toCreate > 0) {
+                final Request create = new Request(nextId(st));
+                create.craftCreative(entry.netId());
+                create.craftResults(identifier, entry.item().data(), toCreate, entry.item().blockRuntimeId());
+                create.transfer(PLACE, toCreate, slotInfoCreated(create.id), slotInfo(slot, placeOnto));
+                requests.add(create);
+            }
 
-            final BedrockItem predicted = (BedrockItem) entry.item().copy();
+            final BedrockItem predicted = (BedrockItem) (sameItem ? current : entry.item()).copy();
             predicted.setAmount(count);
-            predicted.setNetId(null);
+            if (!sameItem) predicted.setNetId(null);
             slot.container().setItem(slot.index(), predicted);
             synchronized (st) {
-                st.reverts.put(request.id, () -> slot.container().setItem(slot.index(), current));
+                for (Request r : requests) st.reverts.put(r.id, () -> slot.container().setItem(slot.index(), current));
             }
-            send(user, List.of(request));
+            send(user, requests);
             return true;
         } catch (Throwable e) {
             ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "[VP+] creative slot change failed", e);

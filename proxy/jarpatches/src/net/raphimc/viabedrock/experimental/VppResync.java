@@ -192,6 +192,7 @@ public final class VppResync {
         final java.util.ArrayDeque<float[]> applied = new java.util.ArrayDeque<>(); // {tick, dx, dy, dz}
         // telemetry for the current window
         int corrections, agreed, smoothed, hard, chunkHolds;
+        final java.util.Map<String, Integer> teleports = new java.util.TreeMap<>();
         double errSum, errMax;
         long windowStart = System.currentTimeMillis();
     }
@@ -272,6 +273,23 @@ public final class VppResync {
         }
     }
 
+    /** Counts an absolute teleport sent to the Java client, tagged with the code that asked for it. */
+    public static void noteTeleport(final UserConnection user) {
+        final String reason = StackWalker.getInstance().walk(frames -> frames
+                .filter(f -> !f.getClassName().endsWith("ClientPlayerEntity") && !f.getClassName().endsWith("VppResync"))
+                .findFirst()
+                .map(f -> f.getClassName().substring(f.getClassName().lastIndexOf('.') + 1) + ":" + f.getLineNumber())
+                .orElse("?"));
+        noteTeleportReason(user, reason);
+    }
+
+    public static void noteTeleportReason(final UserConnection user, final String reason) {
+        final MoveState st = moveState(user);
+        synchronized (st) {
+            st.teleports.merge(reason, 1, Integer::sum);
+        }
+    }
+
     public static void noteChunkHold(final UserConnection user) {
         final MoveState st = moveState(user);
         synchronized (st) {
@@ -287,11 +305,12 @@ public final class VppResync {
             final long now = System.currentTimeMillis();
             final long secs = Math.max(1, (now - st.windowStart) / 1000);
             String line = null;
-            if (st.corrections > 0 || st.chunkHolds > 0) {
-                line = String.format("[VP+ move] last %ds: %d server corrections (%d agreed, %d smoothed, %d hard), avg err %.2f max %.2f, %d chunk-edge holds",
+            if (st.corrections > 0 || st.chunkHolds > 0 || !st.teleports.isEmpty()) {
+                line = String.format("[VP+ move] last %ds: %d server corrections (%d ignored, %d smoothed, %d hard), avg err %.2f max %.2f, %d chunk-edge holds, teleports %s",
                         secs, st.corrections, st.agreed, st.smoothed, st.hard,
-                        st.corrections == 0 ? 0 : st.errSum / st.corrections, st.errMax, st.chunkHolds);
+                        st.corrections == 0 ? 0 : st.errSum / st.corrections, st.errMax, st.chunkHolds, st.teleports);
             }
+            st.teleports.clear();
             st.corrections = st.agreed = st.smoothed = st.hard = st.chunkHolds = 0;
             st.errSum = st.errMax = 0;
             st.windowStart = now;

@@ -2,7 +2,7 @@
 server answers. Lets the bridge's whole join path (frontend, plugin hooks, realm
 resolution, backend connect) be exercised without launching the game.
 
-usage: python3 fakeclient.py [host] [port] [protocol] [--play SECONDS] [--swap AT] [--walk SPEED] [--fly 1] [--sprint 1] [--creative T:SLOT:ITEM:COUNT,...]
+usage: python3 fakeclient.py [host] [port] [protocol] [--play SECONDS] [--swap AT] [--walk SPEED] [--fly 1] [--sprint 1] [--creative T:SLOT:ITEM:COUNT,...] [--click T:SLOT:BUTTON:MODE,...]
 
 --play keeps going past login: answers configuration (known packs, resource
 packs, keep-alives, pings), enters play, and prints which packets arrived, so
@@ -144,13 +144,14 @@ def configuration(conn):
             print("resource pack accepted")
 
 
-def play(conn, seconds, swap_at=None, walk=None, fly=False, sprint=False, creative=None):
+def play(conn, seconds, swap_at=None, walk=None, fly=False, sprint=False, creative=None, clicks=None):
     """1.21.4 (769) play IDs: keep alive 0x27 -> 0x1A, click container 0x10,
     sync player position 0x42 -> accept teleport 0x00, set position 0x1C, tick end 0x0B."""
     counts = collections.Counter()
     sizes = collections.Counter()
     conn.sock.settimeout(5)  # a packet, once started, is read whole; select() paces the loop
     creative = sorted(creative or [])
+    clicks = sorted(clicks or [])
     first = time.time()
     pos = None
     next_tick = time.time()
@@ -158,12 +159,17 @@ def play(conn, seconds, swap_at=None, walk=None, fly=False, sprint=False, creati
     flying, climb = False, 0
     own_id, self_hits = None, collections.Counter()
     own_attrs, sprint_sent = [], False
+    entities, repeats, last_payload = collections.defaultdict(set), collections.Counter(), {}
     try:
         while time.time() - first < seconds:
             if sprint and not sprint_sent and own_id is not None and pos is not None and time.time() - first > 3:
                 sprint_sent = True
                 conn.send(0x28, varint(own_id) + varint(3) + varint(0))  # player command: start sprinting
                 print("PLAY: started sprinting at %.1fs" % (time.time() - first))
+            while clicks and time.time() - first >= clicks[0][0]:
+                at, slot, button, mode = clicks.pop(0)
+                conn.send(0x10, varint(0) + varint(0) + struct.pack(">hb", slot, button) + varint(mode) + varint(0) + varint(0))
+                print("PLAY: click slot %d button %d mode %d at %.1fs" % (slot, button, mode, time.time() - first))
             while creative and time.time() - first >= creative[0][0]:
                 at, slot, item_id, count = creative.pop(0)
                 item = varint(count) + (varint(item_id) + varint(0) + varint(0) if count > 0 else b"")
@@ -210,6 +216,13 @@ def play(conn, seconds, swap_at=None, walk=None, fly=False, sprint=False, creati
                 conn.send(0x00, varint(tid))
             counts[packet_id] += 1
             sizes[packet_id] += len(data)
+            if packet_id in (0x5d, 0x20, 0x4d, 0x5f, 0x2f, 0x30):  # entity spam: how much is a pure repeat?
+                eid, _ = read_varint_bytes(data, 0)
+                key = (packet_id, eid)
+                entities[packet_id].add(eid)
+                if last_payload.get(key) == data:
+                    repeats[packet_id] += 1
+                last_payload[key] = data
             if packet_id == 0x2C and own_id is None and len(data) >= 4:  # login (play): own entity id
                 own_id = struct.unpack(">i", data[:4])[0]
                 try:  # walk to the game mode byte (1.21.4 layout)
@@ -252,6 +265,10 @@ def play(conn, seconds, swap_at=None, walk=None, fly=False, sprint=False, creati
     print("PLAY: %d packets, %d KB in %.0fs" % (total, sum(sizes.values()) // 1024, time.time() - first))
     for packet_id, n in counts.most_common(12):
         print("  0x%02x x%d  %d KB" % (packet_id, n, sizes[packet_id] // 1024))
+    for pid in (0x5d, 0x20, 0x4d, 0x5f, 0x2f, 0x30):
+        if counts[pid]:
+            print("SPAM: 0x%02x %d packets over %d entities, %d (%.0f%%) byte-identical repeats" % (
+                pid, counts[pid], len(entities[pid]), repeats[pid], 100.0 * repeats[pid] / counts[pid]))
     if own_attrs:
         print("PLAY: attributes for us (t, id, base): %s" % own_attrs[-12:])
     if own_id is not None:
@@ -272,7 +289,9 @@ def main():
     args, flags, argv = [], {}, sys.argv[1:]
     while argv:
         a = argv.pop(0)
-        if a == "--creative":
+        if a == "--click":
+            flags["click"] = [tuple(float(v) if i == 0 else int(v) for i, v in enumerate(step.split(":"))) for step in argv.pop(0).split(",")]
+        elif a == "--creative":
             flags["creative"] = [tuple(float(v) if i == 0 else int(v) for i, v in enumerate(step.split(":"))) for step in argv.pop(0).split(",")]
         elif a.startswith("--"):
             flags[a[2:]] = float(argv.pop(0)) if argv and not argv[0].startswith("--") else 20
@@ -284,6 +303,7 @@ def main():
     fly = bool(flags.get("fly"))
     sprint = bool(flags.get("sprint"))
     creative = flags.get("creative")
+    clicks = flags.get("click")
     host = args[0] if len(args) > 0 else "127.0.0.1"
     port = int(args[1]) if len(args) > 1 else 25568
     protocol = int(args[2]) if len(args) > 2 else 769  # 1.21.4
@@ -293,7 +313,7 @@ def main():
         return result
     if not configuration(conn):
         return 5
-    return play(conn, play_seconds, swap_at, walk, fly, sprint, creative)
+    return play(conn, play_seconds, swap_at, walk, fly, sprint, creative, clicks)
 
 
 if __name__ == "__main__":

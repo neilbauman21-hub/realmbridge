@@ -199,7 +199,7 @@ public final class ClientPlayerPackets {
                         final float vppEz = position.z() - vppHist[2] - vppDone[2];
                         final double vppErr = Math.sqrt(vppEx * vppEx + vppEy * vppEy + vppEz * vppEz);
                         vppHardErr = vppErr;
-                        if (vppErr < 0.03) { // server effectively agrees; no client action needed
+                        if (vppErr < 1.0) { // client-first: small disagreements never move the player
                             net.raphimc.viabedrock.experimental.VppResync.noteCorrection(wrapper.user(), vppErr, "agreed");
                             wrapper.cancel();
                             return;
@@ -394,8 +394,8 @@ public final class ClientPlayerPackets {
                 default -> throw new IllegalStateException("Unhandled PlayerActionAction: " + action);
             }
 
-            if (sequence > 0) {
-                PacketFactory.sendJavaBlockChangedAck(wrapper.user(), sequence);
+            if (sequence > 0) { // VP+: ack once the server confirmed the break, so broken blocks don't blink back
+                net.raphimc.viabedrock.experimental.VppAcks.defer(wrapper.user(), sequence, position);
             }
         });
         protocol.registerServerbound(ServerboundPackets26_3.ATTACK, ServerboundBedrockPackets.INVENTORY_TRANSACTION, wrapper -> {

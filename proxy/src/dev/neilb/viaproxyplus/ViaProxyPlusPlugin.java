@@ -42,6 +42,9 @@ public class ViaProxyPlusPlugin extends ViaProxyPlugin {
             "Received TARGET for non-GUARDIAN",
             "Received non-zero VARIANT",
             "Failed to find owner entity",
+            "Missing meta:", // creative list items without a Java variant mapping
+            "Tried to set items for HUD",
+            "Unknown ActorDataIDs",
     };
     private static final int MUTED_WARNING_LIMIT = 5; // per message prefix
 
