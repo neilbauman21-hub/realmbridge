@@ -120,7 +120,11 @@ public final class InventoryPackets {
                     wrapper.cancel();
                     return;
                 }
-                case CONTAINER -> container = new ChestContainer(wrapper.user(), containerId, title, position, 27);
+                case CONTAINER -> { // VP+: a paired (double) chest holds 54 slots; 27 made the server's contents get rejected
+                    final boolean vppDouble = blockEntity != null && blockEntity.tag() != null && blockEntity.tag().contains("pairx")
+                            && !String.valueOf(blockStateRewriter.tag(chunkTracker.getBlockState(position))).toLowerCase(java.util.Locale.ROOT).contains("barrel");
+                    container = new ChestContainer(wrapper.user(), containerId, title, position, vppDouble ? 54 : 27);
+                }
                 case NONE, CAULDRON, JUKEBOX, ARMOR, HAND, HUD, DECORATED_POT -> { // Bedrock client can't open these containers
                     wrapper.cancel();
                     return;
@@ -136,7 +140,7 @@ public final class InventoryPackets {
             inventoryTracker.setCurrentContainer(container);
 
             wrapper.write(Types.VAR_INT, (int) containerId); // container id
-            wrapper.write(Types.VAR_INT, BedrockProtocol.MAPPINGS.getBedrockToJavaContainers().get(type)); // type
+            wrapper.write(Types.VAR_INT, container.size() == 54 ? 5 /* generic_9x6 */ : BedrockProtocol.MAPPINGS.getBedrockToJavaContainers().get(type)); // type
             wrapper.write(Types.TAG, TextUtil.textComponentToNbt(title)); // title
         });
         protocol.registerClientbound(ClientboundBedrockPackets.CONTAINER_CLOSE, ClientboundPackets26_3.CONTAINER_CLOSE, new PacketHandlers() {

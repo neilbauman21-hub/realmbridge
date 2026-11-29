@@ -342,6 +342,10 @@ public final class EntityPackets {
                 wrapper.cancel();
                 return;
             }
+            if (entity == entityTracker.getClientPlayer()) { // VP+ telemetry: server pushes on the player
+                final double vppSpeed = Math.sqrt(motion.x() * motion.x() + motion.y() * motion.y() + motion.z() * motion.z());
+                net.raphimc.viabedrock.experimental.VppResync.noteTeleportReason(wrapper.user(), vppSpeed < 0.2 ? "push-small" : "push-big");
+            }
 
             wrapper.write(Types.VAR_INT, entity.javaId()); // entity id
             wrapper.write(Types.LOW_PRECISION_VECTOR, new Vector3d(motion.x(), motion.y(), motion.z())); // velocity
